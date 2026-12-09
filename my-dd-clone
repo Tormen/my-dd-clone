@@ -6,13 +6,11 @@
 
 SCRIPT_NAME=my-dd-clone
 # VERSION names the release these bytes are BASED on -- only a release commit
-# sets it. SCRIPT_COMMIT is the commit this file was released from and
-# SCRIPT_RELEASE what 'git describe --tags --long' said then (<nearest
-# tag>-<commits since it>-g<short sha>); both are written by 'stamp-version'
-# so a deployed copy with no git can still say what it is.
+# sets it ('my-rollout release', which does not tag). SCRIPT_COMMIT is the
+# commit this file was released from, so a deployed copy with no git can still
+# say what it is; a release writes it, and so does 'stamp-version'.
 VERSION=1.1
 SCRIPT_COMMIT="6fdf576"
-SCRIPT_RELEASE="v1.1-10-g6fdf576"
 
 # The first 12 hex of this file's own SHA-256: the value that actually
 # identifies the bytes, so comparing two installs is running --version on
@@ -23,17 +21,10 @@ _build_id() {
   printf '%s' "${_bi:-unknown}"
 }
 
-# my-dd-clone v1.1 (v1.1-0-g6cf6ef0: the v1.1 tag, build 1a2b3c4d5e6f)
-# my-dd-clone v1.1+3 (v1.1-3-g...: 3 commit(s) past v1.1, unreleased, build ..)
-#
-# Git first (exact in a checkout), the stamp second: the stamp is written
-# BEFORE the release is tagged, so it lags one release step, and a deployed
-# copy has no git at all.
-# The directory holding the REAL file, symlinks resolved. /LINKS/bin/<tool> is
+# The REAL file, symlinks resolved, as an absolute path. /LINKS/bin/<tool> is
 # a farm link into ANOTHER repo, so asking git from there answers about THAT
-# repo -- and once it has a tag of its own, this tool would report a stranger's
-# release as its own.
-_self_dir() {
+# repo -- and would report a stranger's history as this tool's.
+_self_path() {
   _sd_p=$0
   while [ -L "$_sd_p" ]; do
     _sd_t=$(readlink "$_sd_p") || break
@@ -42,48 +33,53 @@ _self_dir() {
       *)  _sd_p=$(dirname "$_sd_p")/$_sd_t ;;
     esac
   done
-  (cd "$(dirname "$_sd_p")" 2>/dev/null && pwd -P)
+  _sd_d=$(cd "$(dirname "$_sd_p")" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s' "$_sd_d" "$(basename "$_sd_p")"
 }
 
+# The version line: VERSION, then how these bytes stand to that release, with
+# the raw values the reading rests on.
+#   my-dd-clone v1.1 (a47431e: the v1.1 release commit, build 1a2b3c4d5e6f)
+#   my-dd-clone v1.1+3 (a47431e..e427673: 3 commit(s) past the v1.1 release, unreleased, build ...)
+#   my-dd-clone v1.1 (commit 6fdf576, build ...)          a copy with no git
+# The base is the RELEASE COMMIT -- the last commit that changed the VERSION
+# line -- never the nearest tag: 'my-rollout release' does not tag, so a tag
+# names an older release than the number (my-appleRAID, 2026-12-09: 'v8.3+27
+# (v8.2-27-g6f0cfe9: 27 commit(s) past v8.2 ...)' right after the v8.3
+# release). A copy with no git cannot count: it shows its stamp.
 _version_string() {
   _vs_b=$(_build_id)
-  _vs_d=$(git -c safe.directory='*' -C "$(_self_dir)" describe --tags --long 2>/dev/null)
-  # describe answers about WHERE this file sits, not about what it is: a copy
-  # dropped in a foreign repo gets THAT repo's tags (/LINKS/global is one, and
-  # it holds the copies my-rollout promotes). The stamped commit is the
-  # proof -- a repo that does not have it is not this tool's repo.
-  if [ -n "$_vs_d" ] && [ -n "$SCRIPT_COMMIT" ] \
-     && ! git -c safe.directory='*' -C "$(_self_dir)" cat-file -e "${SCRIPT_COMMIT}^{commit}" 2>/dev/null; then
-    _vs_d=""
+  _vs_p=$(_self_path)
+  _vs_d=$(dirname "$_vs_p")
+  _vs_r=
+  # git answers about WHERE this file sits, not about what it is: a copy in a
+  # foreign repo (/LINKS/global holds the copies my-rollout promotes) would
+  # read THAT repo's history. The stamped commit is the proof -- a repo
+  # without it is not this tool's repo.
+  if [ -z "$SCRIPT_COMMIT" ] \
+     || git -c safe.directory='*' -C "$_vs_d" cat-file -e "${SCRIPT_COMMIT}^{commit}" 2>/dev/null; then
+    _vs_r=$(git -c safe.directory='*' -C "$_vs_d" log -n 1 --format=%h -G '^VERSION=' -- "$(basename "$_vs_p")" 2>/dev/null)
   fi
-  # The stamp is a PAIR, written together: without SCRIPT_COMMIT there is no
-  # stamp to fall back to, and a lone SCRIPT_RELEASE would be a release claim
-  # nothing backs -- an unstamped file says so.
-  if [ -z "$_vs_d" ] && [ -n "$SCRIPT_COMMIT" ]; then _vs_d=$SCRIPT_RELEASE; fi
-  case "$_vs_d" in
-    *-*-g*)
-      _vs_t=${_vs_d%-*-g*}
-      _vs_n=${_vs_d%-g*}; _vs_n=${_vs_n##*-}
-      if [ "$_vs_n" = 0 ]; then
-        printf '%s v%s (%s: the %s tag, build %s)\n' "$SCRIPT_NAME" "$VERSION" "$_vs_d" "$_vs_t" "$_vs_b"
-      else
-        printf '%s v%s+%s (%s: %s commit(s) past %s, unreleased, build %s)\n' \
-          "$SCRIPT_NAME" "$VERSION" "$_vs_n" "$_vs_d" "$_vs_n" "$_vs_t" "$_vs_b"
-      fi ;;
-    *)
-      if [ -n "$SCRIPT_COMMIT" ]; then
-        printf '%s v%s (commit %s, build %s)\n' "$SCRIPT_NAME" "$VERSION" "$SCRIPT_COMMIT" "$_vs_b"
-      else
-        printf '%s v%s (build %s, unstamped)\n' "$SCRIPT_NAME" "$VERSION" "$_vs_b"
-      fi ;;
-  esac
+  if [ -n "$_vs_r" ]; then
+    _vs_h=$(git -c safe.directory='*' -C "$_vs_d" rev-parse --short HEAD 2>/dev/null)
+    _vs_n=$(git -c safe.directory='*' -C "$_vs_d" rev-list --count "$_vs_r..HEAD" 2>/dev/null)
+    if [ "$_vs_n" = 0 ]; then
+      printf '%s v%s (%s: the v%s release commit, build %s)\n' "$SCRIPT_NAME" "$VERSION" "$_vs_r" "$VERSION" "$_vs_b"
+    else
+      printf '%s v%s+%s (%s..%s: %s commit(s) past the v%s release, unreleased, build %s)\n' \
+        "$SCRIPT_NAME" "$VERSION" "$_vs_n" "$_vs_r" "$_vs_h" "$_vs_n" "$VERSION" "$_vs_b"
+    fi
+  elif [ -n "$SCRIPT_COMMIT" ]; then
+    printf '%s v%s (commit %s, build %s)\n' "$SCRIPT_NAME" "$VERSION" "$SCRIPT_COMMIT" "$_vs_b"
+  else
+    printf '%s v%s (build %s, unstamped)\n' "$SCRIPT_NAME" "$VERSION" "$_vs_b"
+  fi
 }
 
-# Record HEAD and git's describe string in this file, then AMEND the commit
-# they belong to, so the released bytes carry them. Run it after committing
-# and BEFORE pushing: the amend rewrites the commit, so a pushed one would
-# need a force-push, and tagging must come after the stamp for the same
-# reason. The stamped sha lags HEAD by one -- a commit cannot contain its
+# Record HEAD in this file as SCRIPT_COMMIT, then AMEND the commit it belongs
+# to, so the released bytes carry it. Run it after committing and BEFORE
+# pushing: the amend rewrites the commit, so a pushed one would need a
+# force-push. The stamped sha lags HEAD by one -- a commit cannot contain its
 # own sha -- which is expected and not to be "fixed".
 _stamp_version() {
   _sv_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || { echo "stamp-version: cannot resolve my own directory" >&2; exit 1; }
@@ -112,20 +108,18 @@ _stamp_version() {
     echo "stamp-version: this script has uncommitted edits -- commit them first" >&2
     exit 1
   fi
-  _sv_desc=$(git -c safe.directory='*' -C "$_sv_dir" describe --tags --long 2>/dev/null)
   _sv_tmp=$(mktemp "${TMPDIR:-/tmp}/my-dd-clone.stamp.XXXXXX") || { echo "stamp-version: mktemp failed" >&2; exit 1; }
   cp -p "$_sv_self" "$_sv_tmp" 2>/dev/null
-  sed -e "s|^SCRIPT_COMMIT=.*|SCRIPT_COMMIT=\"$_sv_sha\"|" \
-      -e "s|^SCRIPT_RELEASE=.*|SCRIPT_RELEASE=\"$_sv_desc\"|" "$_sv_self" > "$_sv_tmp" \
+  sed -e "s|^SCRIPT_COMMIT=.*|SCRIPT_COMMIT=\"$_sv_sha\"|" "$_sv_self" > "$_sv_tmp" \
     || { rm -f "$_sv_tmp"; echo "stamp-version: could not rewrite the stamp" >&2; exit 1; }
   grep -q "^SCRIPT_COMMIT=\"$_sv_sha\"\$" "$_sv_tmp" \
     || { rm -f "$_sv_tmp"; echo "stamp-version: the rewritten file carries no stamp -- refusing to install it" >&2; exit 1; }
   mv -f "$_sv_tmp" "$_sv_self" || { rm -f "$_sv_tmp"; echo "stamp-version: could not install the stamped file" >&2; exit 1; }
   git -C "$_sv_dir" add -- "$(basename "$0")" || { echo "stamp-version: git add failed" >&2; exit 1; }
   git -C "$_sv_dir" commit -q --amend --no-edit || { echo "stamp-version: git amend failed" >&2; exit 1; }
-  printf 'stamped SCRIPT_COMMIT=%s SCRIPT_RELEASE=%s -- HEAD is now %s\n' \
-    "$_sv_sha" "${_sv_desc:-<no tag yet>}" "$(git -C "$_sv_dir" rev-parse --short HEAD)"
-  printf '  > the stamped sha lags HEAD by one: amending changes it. Tag AFTER this.\n'
+  printf 'stamped SCRIPT_COMMIT=%s -- HEAD is now %s\n' \
+    "$_sv_sha" "$(git -C "$_sv_dir" rev-parse --short HEAD)"
+  printf '  > the stamped sha lags HEAD by one: amending changes it.\n'
 }
 
 VRB=0
@@ -175,7 +169,7 @@ usage: $SCRIPT_NAME [-V] [-D] [-E] [--max] [--resume] [--config FILE] <SOURCE> <
       --version          print version, release state and build id, and exit
       --run-tests [FILTER]
                          run the built-in tests (name substring), TAP output
-  stamp-version         record this commit + 'git describe' in the file and
+  stamp-version         record this commit in the file (SCRIPT_COMMIT) and
                          amend, so a deployed copy can say what it is
   -h                     this short usage
       --help             full help: how it works, safety checks, config, caveat
@@ -1339,7 +1333,8 @@ EOF
 # with a temp directory of its own (T_DIR) and never reads the machine's
 # site file or configs: SITE_CONF and HOME point into T_DIR.
 T_LIST="t_every_test_is_listed t_site_conf_gives_the_bases_the_search_and_the_offer
-  t_site_conf_cannot_tell_is_an_error t_site_conf_refused_by_the_system_is_an_error_whatever_the_mode_bits t_config_offer_names_only_searched_paths"
+  t_site_conf_cannot_tell_is_an_error t_site_conf_refused_by_the_system_is_an_error_whatever_the_mode_bits t_config_offer_names_only_searched_paths
+  t_version_counts_from_the_release"
 
 t_every_test_is_listed() {
   _t_def=$(grep -c '^t_[a-z_]*() {' "$0")
@@ -1447,6 +1442,59 @@ EOF
     fi
   done
   [ -z "$_t_bad" ] || { echo "offered but not searched:$_t_bad"; return 1; }
+}
+
+# The real case (my-appleRAID on ada, 2026-12-09): after 'my-rollout release'
+# (v8.3, not tagged) and one commit, --version read 'v8.3+27 (v8.2-27-g6f0cfe9:
+# 27 commit(s) past v8.2, unreleased ...)' -- the number from the release, the
+# count from the last tag. Here: tag v1.0, release v1.1 untagged, one commit.
+# A copy with no git, and one in a foreign repo, show their stamp only.
+t_version_counts_from_the_release() {
+  HOME="$T_DIR/home"; GIT_CONFIG_GLOBAL=/dev/null; GIT_CONFIG_NOSYSTEM=1
+  export HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+  _t_r="$T_DIR/repo"; mkdir "$_t_r" "$T_DIR/nogit" "$T_DIR/foreign"
+  _t_g() { _t_gd=$1; shift; git -C "$_t_gd" -c user.name=t -c user.email=t@example.invalid "$@" > /dev/null 2>&1; }
+  _t_v() { "$1" --version 2>&1 | awk 'NR == 1'; }
+  _t_g "$_t_r" init -q
+  sed -e 's/^VERSION=.*/VERSION=1.0/' -e 's/^SCRIPT_COMMIT=.*/SCRIPT_COMMIT=""/' "$0" > "$_t_r/my-dd-clone"
+  chmod 755 "$_t_r/my-dd-clone"
+  _t_g "$_t_r" add my-dd-clone; _t_g "$_t_r" commit -q -m "release v1.0"; _t_g "$_t_r" tag v1.0
+  echo work > "$_t_r/README"; _t_g "$_t_r" add README; _t_g "$_t_r" commit -q -m "work past v1.0"
+  _t_base=$(git -C "$_t_r" rev-parse --short HEAD)
+  sed -e 's/^VERSION=.*/VERSION=1.1/' -e "s/^SCRIPT_COMMIT=.*/SCRIPT_COMMIT=\"$_t_base\"/" \
+    "$_t_r/my-dd-clone" > "$T_DIR/rel" && cat "$T_DIR/rel" > "$_t_r/my-dd-clone"
+  _t_g "$_t_r" commit -q -a -m "my-dd-clone: release v1.1"
+  _t_rel=$(git -C "$_t_r" rev-parse --short HEAD)
+  _t_bad=
+  _t_o=$(_t_v "$_t_r/my-dd-clone")
+  case $_t_o in
+    "my-dd-clone v1.1 ($_t_rel: the v1.1 release commit, build "*) ;;
+    *) _t_bad="$_t_bad at the release: '$_t_o'" ;;
+  esac
+  echo test >> "$_t_r/README"; _t_g "$_t_r" commit -q -a -m "one test commit"
+  _t_head=$(git -C "$_t_r" rev-parse --short HEAD)
+  _t_o=$(_t_v "$_t_r/my-dd-clone")
+  case $_t_o in
+    *v1.0*) _t_bad="$_t_bad one past, names the tag: '$_t_o'" ;;
+    "my-dd-clone v1.1+1 ($_t_rel..$_t_head: 1 commit(s) past the v1.1 release, unreleased, build "*) ;;
+    *) _t_bad="$_t_bad one past: '$_t_o'" ;;
+  esac
+  cp "$_t_r/my-dd-clone" "$T_DIR/nogit/my-dd-clone"
+  _t_o=$(_t_v "$T_DIR/nogit/my-dd-clone")
+  case $_t_o in
+    "my-dd-clone v1.1 (commit $_t_base, build "*) ;;
+    *) _t_bad="$_t_bad no git: '$_t_o'" ;;
+  esac
+  # A copy promoted into a foreign repo (/LINKS/global) is not read by it.
+  _t_g "$T_DIR/foreign" init -q
+  cp "$_t_r/my-dd-clone" "$T_DIR/foreign/my-dd-clone"
+  _t_g "$T_DIR/foreign" add my-dd-clone; _t_g "$T_DIR/foreign" commit -q -m promote; _t_g "$T_DIR/foreign" tag v9.9
+  _t_o=$(_t_v "$T_DIR/foreign/my-dd-clone")
+  case $_t_o in
+    "my-dd-clone v1.1 (commit $_t_base, build "*) ;;
+    *) _t_bad="$_t_bad foreign repo: '$_t_o'" ;;
+  esac
+  [ -z "$_t_bad" ] || { echo "wrong version line:$_t_bad"; return 1; }
 }
 
 run_tests() {
