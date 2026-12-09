@@ -10,7 +10,7 @@ SCRIPT_NAME=my-dd-clone
 # commit this file was released from, so a deployed copy with no git can still
 # say what it is; a release writes it, and so does 'stamp-version'.
 VERSION=1.1
-SCRIPT_COMMIT="6fdf576"
+SCRIPT_COMMIT="27f7ed2"
 
 # The first 12 hex of this file's own SHA-256: the value that actually
 # identifies the bytes, so comparing two installs is running --version on
